@@ -1,0 +1,279 @@
+import 'package:html/dom.dart';
+import 'package:html/parser.dart' as hp;
+
+final _dateRe = RegExp(r'\d{2}\.\d{2}\.\d{4}');
+final _weekRe = RegExp(
+    r'(\d{2}\.\d{2}\.\d{4})\s*[-–—]\s*(\d{2}\.\d{2}\.\d{4})\s*(?:\(([^)]*)\))?');
+final _dayRe = RegExp(
+    r'^(\d{2}\.\d{2}\.\d{4})\s+([Пп]онедельник|[Вв]торник|[Сс]реда|[Чч]етверг|[Пп]ятница|[Сс]уббота|[Вв]оскресенье)\s*$');
+final _timeRe = RegExp(r'^(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})');
+final _examRe = RegExp(r'\((экз|д?зач)', caseSensitive: false);
+final _teacherRe = RegExp(r'^(.+?\s[А-ЯЁ]\.\s?[А-ЯЁ]\.?)\s*(.*)$');
+
+String _norm(String s) => s.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+DateTime parseDate(String s) {
+  final p = s.split('.');
+  return DateTime(int.parse(p[2]), int.parse(p[1]), int.parse(p[0]));
+}
+
+String fmtDate(DateTime d) =>
+    '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year}';
+
+class Group {
+  final String id, name;
+  const Group(this.id, this.name);
+  String get url => 'https://www.altstu.ru/main/schedule/$id/';
+  Map<String, dynamic> toJson() => {'id': id, 'name': name};
+  factory Group.fromJson(Map j) => Group(j['id'], j['name']);
+}
+
+class Lesson {
+  final String start, end, subject, room, teacher, position;
+  final bool exam, once;
+  const Lesson(this.start, this.end, this.subject,
+      {this.room = '', this.teacher = '', this.position = '', this.exam = false, this.once = false});
+  Map<String, dynamic> toJson() => {
+        's': start, 'e': end, 'subj': subject, 'r': room,
+        't': teacher, 'p': position, 'x': exam, 'o': once
+      };
+  factory Lesson.fromJson(Map j) => Lesson(j['s'], j['e'], j['subj'],
+      room: j['r'], teacher: j['t'], position: j['p'], exam: j['x'], once: j['o']);
+}
+
+class Day {
+  final String date, title;
+  final List<Lesson> lessons;
+  Day(this.date, this.title, [List<Lesson>? l]) : lessons = l ?? [];
+  Map<String, dynamic> toJson() =>
+      {'d': date, 'n': title, 'l': lessons.map((e) => e.toJson()).toList()};
+  factory Day.fromJson(Map j) => Day(j['d'], j['n'],
+      (j['l'] as List).map((e) => Lesson.fromJson(e)).toList());
+}
+
+class Week {
+  final String range, label;
+  final List<Day> days;
+  Week(this.range, this.label, [List<Day>? d]) : days = d ?? [];
+  DateTime get from {
+    final m = _dateRe.firstMatch(range);
+    if (m != null) return parseDate(m[0]!);
+    return days.isNotEmpty ? parseDate(days.first.date) : DateTime(2000);
+  }
+
+  DateTime get to {
+    final ms = _dateRe.allMatches(range).toList();
+    if (ms.length > 1) return parseDate(ms[1][0]!);
+    return days.isNotEmpty ? parseDate(days.last.date) : DateTime(2100);
+  }
+
+  Map<String, dynamic> toJson() =>
+      {'r': range, 'l': label, 'd': days.map((e) => e.toJson()).toList()};
+  factory Week.fromJson(Map j) =>
+      Week(j['r'], j['l'], (j['d'] as List).map((e) => Day.fromJson(e)).toList());
+}
+
+class ParsedPage {
+  final String groupName;
+  final List<Week> weeks;
+  ParsedPage(this.groupName, this.weeks);
+}
+
+class _B {
+  final weeks = <Week>[];
+  Week? w;
+  Day? d;
+  void week(Match m) {
+    w = Week('${m[1]} - ${m[2]}', m[3] ?? '');
+    weeks.add(w!);
+    d = null;
+  }
+
+  void day(Match m) {
+    if (w == null) {
+      w = Week('', '');
+      weeks.add(w!);
+    }
+    d = Day(m[1]!, '${m[1]} ${m[2]}');
+    w!.days.add(d!);
+  }
+
+  void lesson(Lesson l) => d?.lessons.add(l);
+  int get count => weeks.fold(0, (a, w) => a + w.days.fold(0, (b, d) => b + d.lessons.length));
+}
+
+(String, String) _splitTeacher(List<String> lines) {
+  lines = lines.map(_norm).where((e) => e.isNotEmpty).toList();
+  if (lines.isEmpty) return ('', '');
+  if (lines.length > 1) return (lines.first, lines.skip(1).join(' '));
+  final m = _teacherRe.firstMatch(lines.first);
+  return m == null ? (lines.first, '') : (m[1]!, m[2]!);
+}
+
+List<String> _lines(Node n) {
+  final out = <String>[];
+  void rec(Node x) {
+    if (x is Text) {
+      final t = _norm(x.text);
+      if (t.isNotEmpty) out.add(t);
+    } else {
+      for (final c in x.nodes) {
+        rec(c);
+      }
+    }
+  }
+
+  rec(n);
+  return out;
+}
+
+void _row(Element tr, _B b) {
+  final cells = tr.children.where((c) => c.localName == 'td' || c.localName == 'th').toList();
+  if (cells.isEmpty) return;
+  final texts = cells.map((c) => _norm(c.text)).toList();
+  final joined = texts.join(' ').trim();
+  if (joined.isEmpty) return;
+  final tm = _timeRe.firstMatch(texts.first);
+  if (tm == null) {
+    final dm = _dayRe.firstMatch(joined);
+    if (dm != null) return b.day(dm);
+    final wm = _weekRe.firstMatch(joined);
+    if (wm != null && joined.length < 80) return b.week(wm);
+    return;
+  }
+  if (cells.length < 2) return;
+  final attrs = '${tr.className} ${tr.attributes['style'] ?? ''}'.toLowerCase();
+  final subject = texts[1];
+  final room = cells.length > 2 ? texts[2] : '';
+  final (teacher, pos) = cells.length > 3 ? _splitTeacher(_lines(cells[3])) : ('', '');
+  b.lesson(Lesson(tm[1]!, tm[2]!, subject,
+      room: room,
+      teacher: teacher,
+      position: pos,
+      exam: _examRe.hasMatch(subject) || attrs.contains('pink'),
+      once: attrs.contains('green') || attrs.contains('success')));
+}
+
+void _fromText(String text, _B b) {
+  final lines = text.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+  for (var i = 0; i < lines.length; i++) {
+    final l = lines[i];
+    final tm = _timeRe.firstMatch(l);
+    if (tm == null) {
+      final wm = _weekRe.firstMatch(l);
+      if (wm != null && l.length < 80) {
+        b.week(wm);
+        continue;
+      }
+      final dm = _dayRe.firstMatch(l);
+      if (dm != null) b.day(dm);
+      continue;
+    }
+    var parts = l.substring(tm.end).trim().split('\t').map((e) => e.trim()).toList();
+    if (parts.length < 2) parts = l.substring(tm.end).trim().split(RegExp(r'\s{2,}'));
+    final subject = parts.isNotEmpty ? parts[0] : '';
+    final room = parts.length > 1 ? parts[1] : '';
+    var teacher = parts.length > 2 ? parts[2] : '';
+    var pos = '';
+    if (teacher.isNotEmpty && i + 1 < lines.length) {
+      final nx = lines[i + 1];
+      if (nx.length < 40 && !_timeRe.hasMatch(nx) && !_dayRe.hasMatch(nx) &&
+          !_weekRe.hasMatch(nx) && !nx.contains('цвет')) {
+        pos = nx;
+      }
+    }
+    b.lesson(Lesson(tm[1]!, tm[2]!, subject,
+        room: room, teacher: teacher, position: pos, exam: _examRe.hasMatch(subject)));
+  }
+}
+
+ParsedPage parseSchedulePage(String html) {
+  final doc = hp.parse(html);
+  doc.querySelectorAll('script,style,noscript').forEach((e) => e.remove());
+  final body = doc.body ?? doc.documentElement!;
+  final gm = RegExp(r'Группа:\s*([^\s]+)').firstMatch(body.text);
+  final b = _B();
+
+  void walk(Node n) {
+    if (n is Element) {
+      final hasRows = n.localName == 'tr' ? n.querySelector('tr') != null : n.querySelector('tr') != null;
+      if (n.localName == 'tr' && !hasRows) return _row(n, b);
+      if (n.localName != 'tr' && !hasRows) {
+        final t = _norm(n.text);
+        final wm = _weekRe.firstMatch(t);
+        if (wm != null && t.length < 80 && !_timeRe.hasMatch(t)) return b.week(wm);
+      }
+    }
+    for (final c in n.nodes.toList()) {
+      walk(c);
+    }
+  }
+
+  walk(body);
+  if (b.count == 0) {
+    final t = _B();
+    _fromText(body.text, t);
+    if (t.count > 0) return ParsedPage(gm?[1] ?? '', t.weeks);
+  }
+  for (final w in b.weeks) {
+    w.days.removeWhere((d) => d.lessons.isEmpty);
+  }
+  b.weeks.removeWhere((w) => w.days.isEmpty);
+  return ParsedPage(gm?[1] ?? '', b.weeks);
+}
+
+bool looksLikeGroup(String t) =>
+    t.length <= 18 &&
+    RegExp(r'\d').hasMatch(t) &&
+    RegExp(r'[А-Яа-яЁёA-Za-z]').hasMatch(t) &&
+    t.split(' ').length <= 2;
+
+class GroupLinks {
+  final List<Group> groups;
+  final List<Uri> pages;
+  GroupLinks(this.groups, this.pages);
+}
+
+/// Ищет группы (ссылки и <option>) и ссылки на вложенные страницы со списками.
+GroupLinks parseGroupLinks(String html, Uri base) {
+  final doc = hp.parse(html);
+  final idRe = RegExp(r'/schedule/(\d{5,})|/m/s/(\d{5,})');
+  final groups = <String, Group>{};
+  final pages = <String, Uri>{};
+
+  for (final a in doc.querySelectorAll('a[href]')) {
+    final href = (a.attributes['href'] ?? '').trim();
+    if (href.isEmpty || href.startsWith('#') || href.startsWith('mailto:') ||
+        href.startsWith('javascript:')) {
+      continue;
+    }
+    final t = _norm(a.text);
+    Uri u;
+    try {
+      u = base.resolve(href).removeFragment();
+    } catch (_) {
+      continue;
+    }
+    if (u.host != base.host) continue;
+    final m = idRe.firstMatch(u.path);
+    if (m != null && looksLikeGroup(t)) {
+      final id = m[1] ?? m[2]!;
+      groups.putIfAbsent(id, () => Group(id, t));
+      continue;
+    }
+    final low = u.path.toLowerCase();
+    if (RegExp(r'\.(pdf|docx?|xlsx?|zip|rar|jpe?g|png)$').hasMatch(low)) continue;
+    if (low.contains('/schedule') || low.contains('/m/s')) {
+      pages[u.toString()] = u;
+    }
+  }
+
+  for (final o in doc.querySelectorAll('option[value]')) {
+    final v = (o.attributes['value'] ?? '').trim();
+    final t = _norm(o.text);
+    final m = RegExp(r'(\d{5,})').firstMatch(v);
+    if (m != null && looksLikeGroup(t)) groups.putIfAbsent(m[1]!, () => Group(m[1]!, t));
+  }
+
+  return GroupLinks(groups.values.toList(), pages.values.toList());
+}
