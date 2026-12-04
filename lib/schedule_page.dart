@@ -54,6 +54,37 @@ class _GroupPickerState extends State<GroupPicker> {
     }
   }
 
+  final _letters = <String>{};
+
+  /// Как у преподавателей: по первой букве запроса подгружаем список групп с сайта.
+  Future<void> onQuery(String v) async {
+    setState(() => q = v);
+    final nq = _nq(v);
+    if (nq.isEmpty || !RegExp(r'^[а-я]').hasMatch(nq)) return;
+    final letter = nq[0].toUpperCase();
+    if (!_letters.add(letter)) return;
+    setState(() => loading = true);
+    try {
+      final r = await Repo.groupsByLetter(letter);
+      if (mounted && r.isNotEmpty) {
+        final m = {for (final g in all) g.id: g};
+        for (final g in r) {
+          m[g.id] = g;
+        }
+        setState(() {
+          error = null;
+          all = m.values.toList()..sort((a, b) => a.name.compareTo(b.name));
+        });
+      } else {
+        _letters.remove(letter);
+      }
+    } catch (_) {
+      _letters.remove(letter);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
   Future<void> pickOnSite() async {
     final g = await Navigator.push<Group>(
         context, MaterialPageRoute(builder: (_) => const SitePickerPage()));
@@ -109,9 +140,9 @@ class _GroupPickerState extends State<GroupPicker> {
                 boxShadow: softShadow(context)),
             child: TextField(
               autofocus: true,
-              onChanged: (v) => setState(() => q = v),
+              onChanged: onQuery,
               decoration: InputDecoration(
-                hintText: 'Название группы или ссылка с сайта',
+                hintText: 'Название группы, например ИБ-61',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: q.isEmpty
                     ? null
@@ -285,7 +316,9 @@ class _SchedulePageState extends State<SchedulePage> with WidgetsBindingObserver
     } on ParseFail catch (e) {
       if (mounted) {
         setState(() {
-          error = 'Не удалось распознать страницу расписания';
+          error = e.groupName.isNotEmpty
+              ? 'Для группы ${e.groupName} на сайте сейчас нет пар (№ ${widget.group.id}). Выберите другую группу.'
+              : 'Не удалось распознать страницу группы «${widget.group.name}» (№ ${widget.group.id}). Нажмите «Сменить группу» и выберите её кнопкой «Выбрать на сайте».';
           failedHtml = e.html;
         });
       }

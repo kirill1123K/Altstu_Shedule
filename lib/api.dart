@@ -16,7 +16,8 @@ const _ua =
 
 class ParseFail implements Exception {
   final String html;
-  ParseFail(this.html);
+  final String groupName; // не пусто, если страница открылась, но пар в ней нет
+  ParseFail(this.html, {this.groupName = ''});
 }
 
 class GroupsFail implements Exception {
@@ -83,6 +84,32 @@ void _walkJson(dynamic j, Map<String, Group> out) {
   }
 }
 
+void _ingest(String body, Uri from, Map<String, Group> out) {
+  try {
+    _walkJson(jsonDecode(body), out);
+  } catch (_) {
+    for (final g in parseGroupLinks(body, from).groups) {
+      out.putIfAbsent(g.id, () => g);
+    }
+    _scanText(body, out);
+  }
+}
+
+/// Автодополнение отдаёт только группы, начинающиеся на введённый текст, поэтому
+/// перебираем все буквы и цифры, чтобы получить полный список, а не одни «Арх-…».
+Future<void> _expandByPrefix(Uri e, String key, Map<String, Group> out) async {
+  const prefixes = 'абвгдежзийклмнопрстуфхцчшщэюя0123456789';
+  final list = prefixes.split('');
+  for (var i = 0; i < list.length; i += 8) {
+    await Future.wait(list.skip(i).take(8).map((ch) async {
+      try {
+        final u = e.replace(queryParameters: {...e.queryParameters, key: ch});
+        _ingest(await fetchHtml(u.toString()), u, out);
+      } catch (_) {}
+    }));
+  }
+}
+
 Set<Uri> _endpoints(String text, Uri base) {
   final res = <Uri>{};
   final re = RegExp('["\'](/[A-Za-z0-9_\\-./]*(?:schedule|group|autocomplete|search|suggest|ajax|find|list)[A-Za-z0-9_\\-./?=&%]*)["\']');
@@ -122,10 +149,43 @@ class Repo {
         }));
   }
 
+  /// Возможные адреса страницы группы (как у преподавателей: /main/schedule/teacher/<id>/).
+  static List<String> groupUrls(String id) => [
+        '$siteRoot/main/schedule/group/$id/',
+        '$siteRoot/main/schedule/$id/',
+        '$siteRoot/m/s/$id/',
+      ];
+
   static Future<Cached> sync(Group g) async {
-    final html = await fetchHtml(g.url);
-    final page = parseSchedulePage(html);
-    if (page.weeks.isEmpty) throw ParseFail(html);
+    final p0 = await SharedPreferences.getInstance();
+    final urls = groupUrls(g.id);
+    final first = p0.getInt('grp_url_i') ?? 0;
+    final order = [first, ...List.generate(urls.length, (i) => i).where((i) => i != first)];
+    ParsedPage? page;
+    String lastHtml = '';
+    String lastName = '';
+    Object? netErr;
+    for (final i in order) {
+      try {
+        final html = await fetchHtml(urls[i]);
+        final pg = parseSchedulePage(html);
+        if (pg.weeks.isNotEmpty) {
+          page = pg;
+          await p0.setInt('grp_url_i', i);
+          break;
+        }
+        if (lastHtml.isEmpty || pg.groupName.isNotEmpty) {
+          lastHtml = html;
+          lastName = pg.groupName;
+        }
+      } catch (e) {
+        netErr = e;
+      }
+    }
+    if (page == null) {
+      if (lastHtml.isEmpty && netErr != null) throw netErr;
+      throw ParseFail(lastHtml, groupName: lastName);
+    }
     final now = DateTime.now();
     await _save('sch_${g.id}', page, now);
     await pushWidget(page.groupName.isNotEmpty ? page.groupName : g.name, page.weeks);
@@ -168,6 +228,52 @@ class Repo {
     return out;
   }
 
+  // ───── группы (по буквам, как список преподавателей) ─────
+
+  static final _grpLink = RegExp(r'/schedule/(?:group/|groups/)?(\d{5,})/?$|/m/s/(\d{5,})/?$');
+
+  /// Группы на букву: страница сайта ?l=И (так же, как у преподавателей).
+  static Future<List<Group>> groupsByLetter(String letter) async {
+    final p = await SharedPreferences.getInstance();
+    final key = 'gl_$letter';
+    final ts = p.getInt('${key}_ts') ?? 0;
+    final c = p.getString(key);
+    if (c != null && DateTime.now().millisecondsSinceEpoch - ts < const Duration(days: 3).inMilliseconds) {
+      return (jsonDecode(c) as List).map((e) => Group(e[1] as String, e[0] as String)).toList();
+    }
+    final l = Uri.encodeQueryComponent(letter);
+    final urls = [
+      '$siteRoot/main/schedule/group/?l=$l',
+      '$siteRoot/main/schedule/groups/?l=$l',
+      '$siteRoot/main/schedule/?l=$l',
+      '$siteRoot/m/s/?l=$l',
+    ];
+    final out = <String, Group>{};
+    for (final u in urls) {
+      try {
+        final base = Uri.parse(u);
+        final doc = hp.parse(await fetchHtml(u));
+        for (final a in doc.querySelectorAll('a[href]')) {
+          final path = base.resolve(a.attributes['href'] ?? '').path;
+          if (path.contains('/teacher')) continue;
+          final m = _grpLink.firstMatch(path);
+          final name = _nm(a.text);
+          if (m != null && looksLikeGroup(name)) {
+            final id = m[1] ?? m[2]!;
+            out.putIfAbsent(id, () => Group(id, name));
+          }
+        }
+        if (out.isNotEmpty) break;
+      } catch (_) {}
+    }
+    final res = out.values.toList()..sort((a, b) => a.name.compareTo(b.name));
+    if (res.isNotEmpty) {
+      await p.setString(key, jsonEncode(res.map((e) => [e.name, e.id]).toList()));
+      await p.setInt('${key}_ts', DateTime.now().millisecondsSinceEpoch);
+    }
+    return res;
+  }
+
   // ───── группы ─────
 
   static Future<List<Group>> groups({bool force = false}) async {
@@ -202,6 +308,7 @@ class Repo {
   /// в самой странице, в её скриптах и в найденных адресах (JSON / HTML).
   static Future<List<Group>> _discover(List<String> errors) async {
     final found = <String, Group>{};
+    final prefixEndpoints = <(Uri, String)>[];
     final sw = Stopwatch()..start();
     for (final u in scheduleIndexUrls) {
       String html;
@@ -236,7 +343,7 @@ class Repo {
       }
       endpoints.removeWhere((e) => e.path == base.path || e.host != base.host);
       for (final e in endpoints.take(12)) {
-        if (sw.elapsed.inSeconds > 25 || found.length > 30) break;
+        if (sw.elapsed.inSeconds > 25) break;
         final variants = e.query.isNotEmpty
             ? [e]
             : [e, ...['term', 'q', 'query', 'name'].map((k) => e.replace(queryParameters: {k: 'а'}))];
@@ -244,19 +351,21 @@ class Repo {
           try {
             final body = await fetchHtml(v.toString());
             final before = found.length;
-            try {
-              _walkJson(jsonDecode(body), found);
-            } catch (_) {
-              for (final g in parseGroupLinks(body, v).groups) {
-                found.putIfAbsent(g.id, () => g);
-              }
-              _scanText(body, found);
+            _ingest(body, v, found);
+            if (found.length > before) {
+              final key = ['term', 'q', 'query', 'name']
+                  .where((k) => v.queryParameters.containsKey(k) && e.query.isEmpty)
+                  .firstOrNull;
+              if (key != null) prefixEndpoints.add((e, key));
+              break;
             }
-            if (found.length > before) break;
           } catch (_) {}
         }
       }
-      if (found.length > 30) break;
+      if (prefixEndpoints.isNotEmpty) break;
+    }
+    for (final pe in prefixEndpoints) {
+      await _expandByPrefix(pe.$1, pe.$2, found);
     }
     return found.values.toList();
   }
