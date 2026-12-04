@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_desc">Текущая и следующая пара выбранной группы</string>
+    <string name="widget_desc">Текущая и следующая пара, расписание на сегодня</string>
 </resources>

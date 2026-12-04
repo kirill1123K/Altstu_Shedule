@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -36,7 +36,7 @@ jobs:
           grep -R "AarMetadata" android/build.gradle* && echo "PATCH OK"
       - run: flutter pub get
       - name: Build release APK
-        run: flutter build apk --release --dart-define=YA_CLIENT_ID=${{ secrets.YA_CLIENT_ID }}
+        run: flutter build apk --release
       - run: cp build/app/outputs/flutter-apk/app-release.apk AltstuSchedule.apk
       - uses: actions/upload-artifact@v5
         with:
@@ -44,6 +44,6 @@ jobs:
           path: AltstuSchedule.apk
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.${{ github.run_number }}
-          name: Расписание АлтГТУ v2.1.${{ github.run_number }}
+          tag_name: v3.0.${{ github.run_number }}
+          name: Расписание АлтГТУ v3.0.${{ github.run_number }}
           files: AltstuSchedule.apk

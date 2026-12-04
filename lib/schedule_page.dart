@@ -6,7 +6,9 @@ import 'files_page.dart';
 import 'parser.dart';
 import 'plan.dart';
 import 'theme.dart';
-import 'yadisk.dart';
+import 'site_picker.dart';
+import 'store.dart';
+import 'teacher.dart';
 
 // ───────────────────────── Выбор группы ─────────────────────────
 
@@ -49,6 +51,29 @@ class _GroupPickerState extends State<GroupPicker> {
       if (mounted) setState(() => error = e.toString());
     } finally {
       if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> pickOnSite() async {
+    final g = await Navigator.push<Group>(
+        context, MaterialPageRoute(builder: (_) => const SitePickerPage()));
+    if (g != null && mounted) Navigator.pop(context, g);
+  }
+
+  bool finding = false;
+  Future<void> findOnSite() async {
+    setState(() => finding = true);
+    Group? g;
+    try {
+      g = await Repo.findByName(q);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => finding = false);
+    if (g != null) {
+      Navigator.pop(context, g);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Группа не найдена. Нажмите «Выбрать на сайте altstu.ru»')));
     }
   }
 
@@ -99,6 +124,30 @@ class _GroupPickerState extends State<GroupPicker> {
             ),
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+                onPressed: pickOnSite,
+                icon: const Icon(Icons.travel_explore_rounded),
+                label: const Text('Выбрать на сайте altstu.ru')),
+          ),
+        ),
+        if (q.trim().length >= 3 && d == null && list.isEmpty && !loading)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.tonalIcon(
+                  onPressed: finding ? null : findOnSite,
+                  icon: finding
+                      ? const SizedBox(
+                          width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.search_rounded),
+                  label: Text('Найти «${q.trim()}» на сайте')),
+            ),
+          ),
         if (d != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -119,7 +168,7 @@ class _GroupPickerState extends State<GroupPicker> {
               const SizedBox(width: 12),
               Expanded(
                   child: Text(
-                      'Список групп не загрузился.\n$error\nВставьте ссылку на группу с сайта в поле поиска.',
+                      'Список групп не удалось получить автоматически.\nНажмите «Выбрать на сайте altstu.ru» — группа выберется на самом сайте.',
                       style: TextStyle(color: cs.onErrorContainer, fontSize: 13))),
             ]),
           ),
@@ -346,7 +395,8 @@ DateTime _dt(String date, String hm) {
 
 class WeeksView extends StatefulWidget {
   final List<Week> weeks;
-  const WeeksView({super.key, required this.weeks});
+  final bool teacherMode;
+  const WeeksView({super.key, required this.weeks, this.teacherMode = false});
   @override
   State<WeeksView> createState() => _WeeksViewState();
 }
@@ -412,7 +462,7 @@ class _WeeksViewState extends State<WeeksView> {
           ),
         ),
         Expanded(
-          child: TabBarView(children: [for (final w in weeks) _WeekList(week: w)]),
+          child: TabBarView(children: [for (final w in weeks) _WeekList(week: w, teacherMode: widget.teacherMode)]),
         ),
       ]),
     );
@@ -421,7 +471,8 @@ class _WeeksViewState extends State<WeeksView> {
 
 class _WeekList extends StatelessWidget {
   final Week week;
-  const _WeekList({required this.week});
+  final bool teacherMode;
+  const _WeekList({required this.week, this.teacherMode = false});
 
   @override
   Widget build(BuildContext context) {
@@ -463,7 +514,7 @@ class _WeekList extends StatelessWidget {
               ),
           ]),
         ),
-        for (final l in d.lessons) _LessonCard(day: d, lesson: l),
+        for (final l in d.lessons) _LessonCard(day: d, lesson: l, teacherMode: teacherMode),
       ],
     ]);
   }
@@ -472,7 +523,8 @@ class _WeekList extends StatelessWidget {
 class _LessonCard extends StatelessWidget {
   final Day day;
   final Lesson lesson;
-  const _LessonCard({required this.day, required this.lesson});
+  final bool teacherMode;
+  const _LessonCard({required this.day, required this.lesson, this.teacherMode = false});
 
   @override
   Widget build(BuildContext context) {
@@ -488,17 +540,28 @@ class _LessonCard extends StatelessWidget {
         active ? now.difference(start).inSeconds / end.difference(start).inSeconds : 0.0;
     final past = now.isAfter(end);
 
-    Widget info(IconData i, String t) => Padding(
+    Widget info(IconData i, String t, {VoidCallback? onTap}) => Padding(
           padding: const EdgeInsets.only(top: 5),
-          child: Row(children: [
-            Icon(i, size: 15, color: cs.onSurfaceVariant),
-            const SizedBox(width: 6),
-            Expanded(
-                child: Text(t,
-                    style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis)),
-          ]),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(children: [
+                Icon(i, size: 15, color: onTap != null ? cs.primary : cs.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Expanded(
+                    child: Text(t,
+                        style: TextStyle(
+                            fontSize: 13,
+                            color: onTap != null ? cs.primary : cs.onSurfaceVariant,
+                            fontWeight: onTap != null ? FontWeight.w600 : FontWeight.w400),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis)),
+                if (onTap != null) Icon(Icons.chevron_right, size: 16, color: cs.primary),
+              ]),
+            ),
+          ),
         );
 
     return Opacity(
@@ -559,8 +622,11 @@ class _LessonCard extends StatelessWidget {
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
                     if (l.room.isNotEmpty) info(Icons.meeting_room_outlined, l.room),
                     if (l.teacher.isNotEmpty)
-                      info(Icons.person_outline,
-                          l.position.isEmpty ? l.teacher : '${l.teacher} · ${l.position}'),
+                      teacherMode
+                          ? info(Icons.groups_rounded, l.teacher)
+                          : info(Icons.person_outline,
+                              l.position.isEmpty ? l.teacher : '${l.teacher} · ${l.position}',
+                              onTap: () => openTeacher(context, l.teacher)),
                     if (active) ...[
                       const SizedBox(height: 10),
                       ClipRRect(
@@ -576,8 +642,8 @@ class _LessonCard extends StatelessWidget {
                 ),
               ),
               IconButton(
-                tooltip: 'Папка предмета',
-                icon: Icon(Icons.folder_open_rounded, color: cs.primary),
+                tooltip: 'Заметки и файлы предмета',
+                icon: Icon(Icons.sticky_note_2_outlined, color: cs.primary),
                 onPressed: () {
                   final n = cleanSubject(l.subject);
                   if (n.isNotEmpty) openSubjectFolder(context, n);

@@ -15,7 +15,7 @@ if "ScheduleWidgetProvider" not in s:
     extra += '''
         <receiver android:name="ru.altstu.altstu_schedule.ScheduleWidgetProvider"
             android:exported="true"
-            android:label="РИИ Расписание">
+            android:label="Расписание АлтГТУ">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
             </intent-filter>

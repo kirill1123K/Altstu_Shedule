@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'bg.dart';
 import 'calendar_page.dart';
 import 'files_page.dart';
+import 'menu_page.dart';
 import 'parser.dart';
 import 'schedule_page.dart';
 import 'theme.dart';
@@ -79,6 +80,7 @@ class _ShellState extends State<Shell> {
         ),
         CalendarPage(weeks: weeks),
         FilesPage(subjects: subjects),
+        const MenuPage(),
       ]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: tab,
@@ -96,6 +98,10 @@ class _ShellState extends State<Shell> {
               icon: Icon(Icons.folder_open_outlined),
               selectedIcon: Icon(Icons.folder),
               label: 'Файлы'),
+          NavigationDestination(
+              icon: Icon(Icons.apps_outlined),
+              selectedIcon: Icon(Icons.apps_rounded),
+              label: 'Меню'),
         ],
       ),
     );

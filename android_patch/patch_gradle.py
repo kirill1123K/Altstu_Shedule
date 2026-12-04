@@ -1,7 +1,7 @@
 import os
 
-# РџРѕРґРЅРёРјР°РµРј compileSdk Сѓ РІСЃРµС… Android-РјРѕРґСѓР»РµР№ (РїР»Р°РіРёРЅРѕРІ) РјРёРЅРёРјСѓРј РґРѕ 36.
-# (РїСЂРѕРІРµСЂРєР° AarMetadata РќР• РѕС‚РєР»СЋС‡Р°РµС‚СЃСЏ - С‚РѕР»СЊРєРѕ РїРѕРґРЅРёРјР°РµРј compileSdk)
+# Поднимаем compileSdk у всех Android-модулей (плагинов) минимум до 36.
+# (проверка AarMetadata НЕ отключается - только поднимаем compileSdk)
 KTS = '''
 fun bumpCompileSdk(p: Project) {
     val ext = p.extensions.findByName("android") ?: return
