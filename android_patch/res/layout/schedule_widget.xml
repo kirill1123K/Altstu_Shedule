@@ -59,7 +59,7 @@
         android:background="@drawable/widget_card"
         android:orientation="horizontal">
 
-        <View
+        <ImageView
             android:id="@+id/w_now_accent"
             android:layout_width="5dp"
             android:layout_height="match_parent"
@@ -131,7 +131,7 @@
         android:background="@drawable/widget_card"
         android:orientation="horizontal">
 
-        <View
+        <ImageView
             android:id="@+id/w_next_accent"
             android:layout_width="5dp"
             android:layout_height="match_parent"
