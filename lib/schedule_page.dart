@@ -57,8 +57,36 @@ class _GroupPickerState extends State<GroupPicker> {
   final _letters = <String>{};
 
   /// Как у преподавателей: по первой букве запроса подгружаем список групп с сайта.
+  Timer? _deb;
+
+  void _merge(List<Group> r) {
+    final m = {for (final g in all) g.id: g};
+    for (final g in r) {
+      m[g.id] = g;
+    }
+    setState(() {
+      error = null;
+      all = m.values.toList()..sort((a, b) => a.name.compareTo(b.name));
+    });
+  }
+
+  @override
+  void dispose() {
+    _deb?.cancel();
+    super.dispose();
+  }
+
   Future<void> onQuery(String v) async {
     setState(() => q = v);
+    _deb?.cancel();
+    if (v.trim().length >= 2) {
+      _deb = Timer(const Duration(milliseconds: 450), () async {
+        try {
+          final r = await Repo.searchGroups(v.trim());
+          if (mounted && r.isNotEmpty) _merge(r);
+        } catch (_) {}
+      });
+    }
     final nq = _nq(v);
     if (nq.isEmpty || !RegExp(r'^[а-я]').hasMatch(nq)) return;
     final letter = nq[0].toUpperCase();

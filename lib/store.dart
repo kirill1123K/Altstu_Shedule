@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
@@ -153,7 +154,9 @@ class LocalStore extends FileStore {
 // ───────────────────────── Яндекс Диск (WebDAV, вход по логину и паролю) ─────────────────────────
 
 class DavStore extends FileStore {
-  static const _host = 'https://webdav.yandex.ru';
+  static const _hosts = ['https://webdav.yandex.ru', 'https://webdav.yandex.com'];
+  static int _hi = 0;
+  static String get _host => _hosts[_hi];
   final String login, password;
   DavStore(this.login, this.password);
 
@@ -190,15 +193,30 @@ class DavStore extends FileStore {
 
   Future<http.Response> _req(String method, String path,
       {Map<String, String>? headers, String? body}) async {
-    final r = http.Request(method, _uri(path));
-    r.headers.addAll(_h);
-    if (headers != null) r.headers.addAll(headers);
-    if (body != null) {
-      r.headers['Content-Type'] = 'application/xml; charset=utf-8';
-      r.body = body;
+    // Если один адрес WebDAV не открывается (DNS, блокировка), пробуем второй.
+    Object? last;
+    for (var k = 0; k < _hosts.length; k++) {
+      try {
+        final r = http.Request(method, _uri(path));
+        r.headers.addAll(_h);
+        if (headers != null) r.headers.addAll(headers);
+        if (body != null) {
+          r.headers['Content-Type'] = 'application/xml; charset=utf-8';
+          r.body = body;
+        }
+        final s = await http.Client().send(r).timeout(const Duration(seconds: 30));
+        return await http.Response.fromStream(s);
+      } on SocketException catch (e) {
+        last = e;
+      } on http.ClientException catch (e) {
+        last = e;
+      } on TimeoutException catch (e) {
+        last = e;
+      }
+      _hi = (_hi + 1) % _hosts.length;
     }
-    final s = await http.Client().send(r).timeout(const Duration(seconds: 30));
-    return http.Response.fromStream(s);
+    throw StoreException(0,
+        'Нет доступа к Яндекс Диску: телефон не находит webdav.yandex.ru. Проверьте интернет, отключите VPN, частный DNS или блокировщик рекламы и повторите. ($last)');
   }
 
   /// Проверка логина/пароля.
@@ -242,13 +260,35 @@ class DavStore extends FileStore {
     }
   }
 
+  /// Декодирует %XX, не падая на «битых» последовательностях (в отличие от Uri.decodeFull).
+  static String _dec(String s) {
+    final src = utf8.encode(s);
+    final out = <int>[];
+    int hex(int c) {
+      if (c >= 48 && c <= 57) return c - 48;
+      if (c >= 65 && c <= 70) return c - 55;
+      if (c >= 97 && c <= 102) return c - 87;
+      return -1;
+    }
+
+    for (var i = 0; i < src.length; i++) {
+      if (src[i] == 0x25 && i + 2 < src.length + 0 && hex(src[i + 1]) >= 0 && hex(src[i + 2]) >= 0) {
+        out.add(hex(src[i + 1]) * 16 + hex(src[i + 2]));
+        i += 2;
+      } else {
+        out.add(src[i]);
+      }
+    }
+    return utf8.decode(out, allowMalformed: true);
+  }
+
   @override
   Future<List<StoreItem>> list(String path) async {
     final r = await _req('PROPFIND', path, headers: {'Depth': '1'});
     if (r.statusCode == 404) return [];
     if (r.statusCode != 207) throw _err(r.statusCode);
     final doc = XmlDocument.parse(utf8.decode(r.bodyBytes));
-    final self = Uri.decodeFull(path).replaceAll(RegExp(r'/+$'), '');
+    final self = path.replaceAll(RegExp(r'/+$'), '');
     final out = <StoreItem>[];
     for (final resp in doc.descendants.whereType<XmlElement>().where((e) => e.name.local == 'response')) {
       String? text(String n) {
@@ -260,7 +300,15 @@ class DavStore extends FileStore {
 
       final href = text('href');
       if (href == null) continue;
-      var p = Uri.decodeFull(Uri.parse(href).path).replaceAll(RegExp(r'/+$'), '');
+      var hp = href;
+      final sch = hp.indexOf('://');
+      if (sch >= 0) {
+        final sl = hp.indexOf('/', sch + 3);
+        hp = sl < 0 ? '/' : hp.substring(sl);
+      }
+      final q = hp.indexOf('?');
+      if (q >= 0) hp = hp.substring(0, q);
+      var p = _dec(hp).replaceAll(RegExp(r'/+$'), '');
       if (p == self || p.isEmpty) continue;
       final isDir = resp.descendants
           .whereType<XmlElement>()

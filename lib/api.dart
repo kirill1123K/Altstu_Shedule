@@ -95,18 +95,38 @@ void _ingest(String body, Uri from, Map<String, Group> out) {
   }
 }
 
-/// Автодополнение отдаёт только группы, начинающиеся на введённый текст, поэтому
-/// перебираем все буквы и цифры, чтобы получить полный список, а не одни «Арх-…».
+/// Автодополнение отдаёт ограниченное число результатов на запрос, поэтому перебираем
+/// приставки вглубь: если ответ упёрся в предел, уточняем его ещё одним символом.
 Future<void> _expandByPrefix(Uri e, String key, Map<String, Group> out) async {
-  const prefixes = 'абвгдежзийклмнопрстуфхцчшщэюя0123456789';
-  final list = prefixes.split('');
-  for (var i = 0; i < list.length; i += 8) {
-    await Future.wait(list.skip(i).take(8).map((ch) async {
-      try {
-        final u = e.replace(queryParameters: {...e.queryParameters, key: ch});
-        _ingest(await fetchHtml(u.toString()), u, out);
-      } catch (_) {}
-    }));
+  final alphabet = 'абвгдежзийклмнопрстуфхцчшщэюя0123456789-'.split('');
+  var level = alphabet.toList();
+  var cap = 0;
+  var requests = 0;
+  final sw = Stopwatch()..start();
+  for (var depth = 0; depth < 4 && level.isNotEmpty; depth++) {
+    final counts = <String, int>{};
+    for (var i = 0; i < level.length; i += 8) {
+      if (requests > 450 || sw.elapsed.inSeconds > 50) break;
+      final batch = level.skip(i).take(8).toList();
+      requests += batch.length;
+      await Future.wait(batch.map((pfx) async {
+        try {
+          final u = e.replace(queryParameters: {...e.queryParameters, key: pfx});
+          final tmp = <String, Group>{};
+          _ingest(await fetchHtml(u.toString()), u, tmp);
+          counts[pfx] = tmp.length;
+          for (final g in tmp.values) {
+            out.putIfAbsent(g.id, () => g);
+          }
+        } catch (_) {}
+      }));
+    }
+    if (depth == 0) cap = counts.values.fold(0, (a, b) => a > b ? a : b);
+    if (cap < 5) break;
+    level = [
+      for (final en in counts.entries)
+        if (en.value >= cap) for (final c in alphabet) '${en.key}$c'
+    ];
   }
 }
 
@@ -276,6 +296,26 @@ class Repo {
 
   // ───── группы ─────
 
+  /// Живой поиск: тот же запрос автодополнения, что отправляет форма на сайте.
+  static Future<List<Group>> searchGroups(String text) async {
+    final p = await SharedPreferences.getInstance();
+    var ep = p.getString('grp_ep');
+    if (ep == null) {
+      try {
+        await groups(force: true);
+      } catch (_) {}
+      ep = p.getString('grp_ep');
+    }
+    if (ep == null) return [];
+    final i = ep.lastIndexOf('|');
+    final base = Uri.parse(ep.substring(0, i));
+    final key = ep.substring(i + 1);
+    final u = base.replace(queryParameters: {...base.queryParameters, key: text});
+    final out = <String, Group>{};
+    _ingest(await fetchHtml(u.toString()), u, out);
+    return out.values.toList();
+  }
+
   static Future<List<Group>> groups({bool force = false}) async {
     final p = await SharedPreferences.getInstance();
     List<Group> cachedList = [];
@@ -356,7 +396,10 @@ class Repo {
               final key = ['term', 'q', 'query', 'name']
                   .where((k) => v.queryParameters.containsKey(k) && e.query.isEmpty)
                   .firstOrNull;
-              if (key != null) prefixEndpoints.add((e, key));
+              if (key != null) {
+                prefixEndpoints.add((e, key));
+                (await SharedPreferences.getInstance()).setString('grp_ep', '$e|$key');
+              }
               break;
             }
           } catch (_) {}
