@@ -23,7 +23,7 @@ String fmtDate(DateTime d) =>
 class Group {
   final String id, name;
   const Group(this.id, this.name);
-  String get url => 'https://www.altstu.ru/main/schedule/$id/';
+  String get url => 'https://www.altstu.ru/m/s/$id/';
   Map<String, dynamic> toJson() => {'id': id, 'name': name};
   factory Group.fromJson(Map j) => Group(j['id'], j['name']);
 }
@@ -187,11 +187,124 @@ void _fromText(String text, _B b) {
   }
 }
 
+// ───── мобильная версия сайта (/m/s/<id>/): h4 «Неделя N», .block-index с h2 «30.11.26 Понедельник»,
+// ───── .list-group-item: «11:35-13:05 <strong>Предмет</strong> (пр.) - ауд. - Преподаватель - должность»
+
+String _clean(String s) => s
+    .replaceAll('\u00a0', ' ')
+    .replaceAll('\u2009', ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+final _teacherNameRe = RegExp(r'^[А-ЯЁ][А-Яа-яЁё\-]+\s+[А-ЯЁ]\.');
+final _listDayRe = RegExp(r'(\d{2})\.(\d{2})\.(\d{2,4})');
+
+String _kindWord(String type) {
+  final t = type.toLowerCase().trim();
+  if (t.isEmpty) return '';
+  if (t.startsWith('л.р') || t.startsWith('лаб')) return 'лаб';
+  if (t.startsWith('лек') || t.startsWith('л.') || t == 'л') return 'лек';
+  if (t.startsWith('пр')) return 'пр';
+  if (t.startsWith('экз')) return 'экз';
+  if (t.startsWith('зач') || t.startsWith('д.з') || t.startsWith('дз') || t.startsWith('д/з')) return 'зач';
+  if (t.startsWith('сем')) return 'сем';
+  return t.split(',').first.replaceAll('.', '').trim();
+}
+
+Lesson? _listLesson(Element it) {
+  final txt = _clean(it.text);
+  final tm = _timeRe.firstMatch(txt);
+  if (tm == null) return null;
+  final subject = _clean(it.querySelector('strong')?.text ?? '');
+  var rest = txt.substring(tm.end);
+  if (subject.isNotEmpty) rest = rest.replaceFirst(subject, '');
+  rest = rest.trim();
+  var type = '';
+  final tmatch = RegExp(r'^\(([^)]*)\)').firstMatch(rest);
+  if (tmatch != null) {
+    type = tmatch[1]!;
+    rest = rest.substring(tmatch.end).trim();
+  }
+  var subgroup = '';
+  var room = '';
+  var teacher = '';
+  for (final e in it.querySelectorAll('nobr')) {
+    final n = _clean(e.text);
+    if (n.isEmpty) continue;
+    if (n.toLowerCase().startsWith('подгруппа')) {
+      subgroup = n;
+    } else if (teacher.isEmpty && _teacherNameRe.hasMatch(n)) {
+      teacher = n;
+    } else {
+      room = room.isEmpty ? n : '$room, $n';
+    }
+  }
+  var position = '';
+  if (teacher.isNotEmpty) {
+    final i = rest.indexOf(teacher);
+    if (i >= 0) {
+      position = rest.substring(i + teacher.length).replaceFirst(RegExp(r'^\s*-\s*'), '').trim();
+    }
+  }
+  final kw = _kindWord(type);
+  final full = kw.isEmpty
+      ? subject
+      : '$subject ($kw${subgroup.isNotEmpty ? ', $subgroup' : ''})';
+  final cls = it.classes;
+  return Lesson(tm[1]!, tm[2]!, full,
+      room: room,
+      teacher: teacher,
+      position: position,
+      exam: _examRe.hasMatch(full) || cls.any((c) => c.contains('pink')),
+      once: cls.contains('once') || cls.any((c) => c.contains('green')));
+}
+
+List<Week> _parseListFormat(Element body) {
+  final weeks = <Week>[];
+  var label = '';
+  var days = <Day>[];
+
+  void flush() {
+    if (days.isNotEmpty) {
+      final d0 = parseDate(days.first.date);
+      final mon = DateTime(d0.year, d0.month, d0.day - (d0.weekday - 1));
+      final sun = DateTime(mon.year, mon.month, mon.day + 6);
+      weeks.add(Week('${fmtDate(mon)} - ${fmtDate(sun)}', label, days));
+    }
+    days = <Day>[];
+  }
+
+  for (final e in body.querySelectorAll('h4, .block-index')) {
+    if (e.localName == 'h4') {
+      flush();
+      label = _clean(e.text);
+      continue;
+    }
+    final h2 = e.querySelector('h2');
+    final m = h2 == null ? null : _listDayRe.firstMatch(_clean(h2.text));
+    if (m == null) continue;
+    var y = int.parse(m[3]!);
+    if (y < 100) y += 2000;
+    final date = '${m[1]}.${m[2]}.$y';
+    final wd = _clean(h2!.text).replaceFirst(m[0]!, '').trim();
+    final day = Day(date, '$date $wd');
+    for (final it in e.querySelectorAll('.list-group-item')) {
+      final l = _listLesson(it);
+      if (l != null) day.lessons.add(l);
+    }
+    if (day.lessons.isNotEmpty) days.add(day);
+  }
+  flush();
+  return weeks;
+}
+
 ParsedPage parseSchedulePage(String html) {
   final doc = hp.parse(html);
   doc.querySelectorAll('script,style,noscript').forEach((e) => e.remove());
   final body = doc.body ?? doc.documentElement!;
-  final gm = RegExp(r'Группа:\s*([^\s]+)').firstMatch(body.text);
+  final gm = RegExp(r'Группа:?\s*([^\s]+)').firstMatch(body.text);
+  final listWeeks = _parseListFormat(body);
+  if (listWeeks.isNotEmpty) return ParsedPage(gm?[1] ?? '', listWeeks);
   final b = _B();
 
   void walk(Node n) {

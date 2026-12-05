@@ -151,15 +151,15 @@ class Repo {
 
   /// Возможные адреса страницы группы (как у преподавателей: /main/schedule/teacher/<id>/).
   static List<String> groupUrls(String id) => [
-        '$siteRoot/main/schedule/group/$id/',
-        '$siteRoot/main/schedule/$id/',
         '$siteRoot/m/s/$id/',
+        '$siteRoot/main/schedule/$id/',
+        '$siteRoot/main/schedule/group/$id/',
       ];
 
   static Future<Cached> sync(Group g) async {
     final p0 = await SharedPreferences.getInstance();
     final urls = groupUrls(g.id);
-    final first = p0.getInt('grp_url_i') ?? 0;
+    final first = p0.getInt('grp_url_j') ?? 0;
     final order = [first, ...List.generate(urls.length, (i) => i).where((i) => i != first)];
     ParsedPage? page;
     String lastHtml = '';
@@ -171,7 +171,7 @@ class Repo {
         final pg = parseSchedulePage(html);
         if (pg.weeks.isNotEmpty) {
           page = pg;
-          await p0.setInt('grp_url_i', i);
+          await p0.setInt('grp_url_j', i);
           break;
         }
         if (lastHtml.isEmpty || pg.groupName.isNotEmpty) {

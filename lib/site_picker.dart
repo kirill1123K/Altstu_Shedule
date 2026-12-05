@@ -31,7 +31,7 @@ class _SitePickerPageState extends State<SitePickerPage> {
         final d = jsonDecode(txt);
         if (d is String) txt = d;
       } catch (_) {}
-      final g = RegExp(r'Группа:\s*([^\s"\\]+)').firstMatch(txt);
+      final g = RegExp(r'Группа:?\s*([^\s"\\]+)').firstMatch(txt);
       if (g != null) name = g[1]!;
     } catch (_) {}
     if (mounted) Navigator.of(context).pop(Group(m[1]!, name.isEmpty ? 'Группа ${m[1]}' : name));
